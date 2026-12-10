@@ -39,7 +39,10 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Full-screen photo / video viewer. Also opens files other apps send with "Open with". */
+/**
+ * Full-screen photo / video viewer. Also opens what other apps send: "Open with", and the camera's
+ * thumbnail, which opens on the new shot with every other photo and video one swipe away.
+ */
 public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Listener {
     static final String EXTRA_ID = "id";
     /** The exact list the grid was showing, so swiping follows it; null after a process restart. */
@@ -49,6 +52,11 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     private static final int REQ_TRASH = 2;
     private static final int REQ_RESTORE = 3;
     private static final int REQ_DELETE = 4;
+    private static final int REQ_EDIT = 5;
+    // what camera apps send when their thumbnail is tapped (the secure one comes from the lock screen)
+    static final String REVIEW = "android.provider.action.REVIEW";
+    static final String REVIEW_SECURE = "android.provider.action.REVIEW_SECURE";
+    static final String CAMERA_REVIEW = "com.android.camera.action.REVIEW";
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEEE, HH:mm", Sections.GREEK);
 
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
@@ -56,17 +64,28 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     private final HashSet<Long> decoding = new HashSet<>();
     private List<Media> items = new ArrayList<>();
     private int mode;
-    private boolean external;
+    private long bucket;
+    private boolean external; // opened by another app
+    private boolean single;   // ...and only its one file can be shown
+    private long autoplay = Long.MIN_VALUE;
     private long pendingId;
     private int maxSide;
     private boolean chrome = true;
 
     private Pager pager;
-    private View top;
-    private View bottom;
+    private FrameLayout stage;
+    private Glass top;
+    private Glass bottom;
     private TextView title;
     private TextView subtitle;
+    private ImageView all;
+    private ImageView share;
+    private ImageView edit;
     private ImageView fav;
+    private ImageView info;
+    private ImageView trash;
+    private ImageView restore;
+    private ImageView delete;
     private VideoPlayer videoBox;
     private View videoClose;
 
@@ -83,18 +102,25 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         maxSide = Math.min(4096, Math.max(dm.widthPixels, dm.heightPixels) * 3 / 2);
 
         Intent in = getIntent();
-        external = Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null;
-        mode = in.getIntExtra(MainActivity.EXTRA_MODE, Media.ALL);
+        String action = in.getAction();
+        Uri data = in.getData();
+        external = data != null && (Intent.ACTION_VIEW.equals(action) || REVIEW.equals(action)
+                || REVIEW_SECURE.equals(action) || CAMERA_REVIEW.equals(action));
+        boolean secure = REVIEW_SECURE.equals(action);
+        if (secure) setShowWhenLocked(true); // over the lock screen: only the photo just taken, nothing else
+        mode = external ? Media.ALL : in.getIntExtra(MainActivity.EXTRA_MODE, Media.ALL);
+        bucket = in.getLongExtra(MainActivity.EXTRA_BUCKET, 0);
         setContentView(buildUi());
 
         if (external) {
-            Uri uri = in.getData();
-            String mime = in.getType() != null ? in.getType() : getContentResolver().getType(uri);
-            Media m = Media.external(uri, mime);
-            items.add(m);
-            pager.show(0);
-            updateChrome();
-            if (m.video) play(m);
+            String mime = in.getType() != null ? in.getType() : getContentResolver().getType(data);
+            Media m = Media.external(data, mime);
+            long id = secure ? -1 : Media.idOf(this, data);
+            if (m.video && saved == null) autoplay = id >= 0 ? id : -1;
+            if (saved != null && saved.containsKey(EXTRA_ID)) id = saved.getLong(EXTRA_ID);
+            // show the file right away; when it is in MediaStore, swap in the whole library around it
+            showSingle(m);
+            if (id >= 0) loadList(id, m);
             return;
         }
         final long id = saved != null ? saved.getLong(EXTRA_ID) : in.getLongExtra(EXTRA_ID, -1);
@@ -104,7 +130,23 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
             start(id);
             return;
         }
-        final long bucket = in.getLongExtra(MainActivity.EXTRA_BUCKET, 0);
+        loadList(id, null);
+    }
+
+    private void showSingle(Media m) {
+        single = true;
+        items = new ArrayList<>();
+        items.add(m);
+        pager.show(0);
+        updateChrome();
+        if (m.video && autoplay == -1) {
+            autoplay = Long.MIN_VALUE;
+            play(m);
+        }
+    }
+
+    /** Loads what this screen shows (everything, an album, the trash) and opens it on {@code id}. */
+    private void loadList(final long id, final Media fallback) {
         final ContentResolver cr = getContentResolver();
         MainActivity.BG.execute(new Runnable() {
             @Override
@@ -120,6 +162,15 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
                     @Override
                     public void run() {
                         if (isDestroyed()) return;
+                        boolean found = false;
+                        for (Media m : result) found |= m.id == id;
+                        if (!found && fallback != null) {
+                            // without the photos permission only the file itself is readable
+                            if (autoplay != Long.MIN_VALUE) autoplay = -1;
+                            showSingle(fallback);
+                            return;
+                        }
+                        single = false;
                         items = new ArrayList<>(result);
                         start(id);
                     }
@@ -136,7 +187,9 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         int index = 0;
         for (int i = 0; i < items.size(); i++) if (items.get(i).id == id) index = i;
         pager.show(index);
-        updateChrome();
+        onPageChanged(index);
+        if (autoplay == id && items.get(index).video) play(items.get(index));
+        autoplay = Long.MIN_VALUE;
     }
 
     @Override
@@ -161,7 +214,7 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
 
     @Override
     public void onBackPressed() { // Android 11-12; newer versions use interceptBack()
-        if (videoBox.getVisibility() == View.VISIBLE && !external) closeVideo();
+        if (videoBox.getVisibility() == View.VISIBLE && !single) closeVideo();
         else super.onBackPressed();
     }
 
@@ -224,7 +277,7 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     }
 
     private void decode(final Media m) {
-        if (external && m.video) return; // nothing to show behind the player
+        if (!m.inMediaStore() && m.video) return; // nothing to show behind the player
         if (!decoding.add(m.id)) return;
         final ContentResolver cr = getContentResolver();
         decoder.execute(new Runnable() {
@@ -306,6 +359,15 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
             title.setText(m.name);
             subtitle.setText(null);
         }
+        boolean store = m.inMediaStore();
+        boolean inTrash = mode == Media.TRASH;
+        show(all, external && !single);
+        show(edit, !m.video && !inTrash);
+        show(fav, store && !inTrash);
+        show(info, store);
+        show(trash, store && !inTrash);
+        show(restore, store && inTrash);
+        show(delete, store && inTrash);
         if (fav != null) {
             fav.setImageResource(m.favorite ? R.drawable.ic_heart_filled : R.drawable.ic_heart);
             fav.setImageTintList(ColorStateList.valueOf(m.favorite ? 0xFFFFB3C1 : 0xFFFFFFFF));
@@ -315,7 +377,21 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         }
     }
 
+    private static void show(View v, boolean on) {
+        v.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
     // ---- actions ----
+
+    private void edit() {
+        Media m = current();
+        startActivityForResult(new Intent(this, EditActivity.class)
+                .setDataAndType(m.uri, m.mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra(EditActivity.EXTRA_DATE, m.date)
+                .putExtra(EditActivity.EXTRA_PATH, m.path)
+                .putExtra(EditActivity.EXTRA_NAME, m.name), REQ_EDIT);
+    }
 
     private List<Media> one() {
         Media m = current();
@@ -326,6 +402,14 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (resultCode != RESULT_OK) return;
+        if (requestCode == REQ_EDIT && data != null) {
+            // the edited copy sits next to the original; open it, or just it when the library is out of reach
+            long id = data.getLongExtra(EditActivity.EXTRA_ID, -1);
+            Media copy = Media.external(data.getData(), "image/jpeg");
+            if (id >= 0) loadList(id, single ? copy : null);
+            else showSingle(copy);
+            return;
+        }
         if (requestCode == REQ_FAV) {
             for (Media m : items) if (m.id == pendingId) m.favorite = !m.favorite;
             updateChrome();
@@ -354,14 +438,14 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         videoBox.setVisibility(View.VISIBLE);
         systemBars(false);
         videoBox.play(m.uri);
-        if (!external) interceptBack(true);
+        if (!single) interceptBack(true);
     }
 
     private void closeVideo() {
         videoBox.stop();
         videoBox.setVisibility(View.GONE);
         interceptBack(false);
-        if (external) {
+        if (single) {
             finish();
             return;
         }
@@ -377,12 +461,15 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     private View buildUi() {
         final FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
+        stage = new FrameLayout(this); // what the glass bars blur
         pager = new Pager(this, this, this);
-        root.addView(pager);
+        stage.addView(pager);
+        root.addView(stage);
 
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xB3000000, 0x00000000}));
+        top = new Glass(this, 0);
+        top.setSource(stage, 0xFF000000);
+        top.setColors(0x59000000, 0xD9141518, 0);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         ImageView back = Theme.iconButton(this, R.drawable.ic_back, "Πίσω", 0xFFFFFFFF);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -391,8 +478,8 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
             }
         });
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        blp.setMargins(dp(4), dp(8), dp(4), dp(24));
-        topBar.addView(back, blp);
+        blp.setMargins(dp(4), dp(8), dp(4), dp(8));
+        top.addView(back, blp);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         title = new TextView(this);
@@ -403,68 +490,73 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         subtitle = new TextView(this);
         subtitle.setTextColor(0xCCEEF1F6);
         subtitle.setTextSize(13);
+        subtitle.setSingleLine(true);
         titles.addView(title);
         titles.addView(subtitle);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        tlp.bottomMargin = dp(16);
-        topBar.addView(titles, tlp);
-        top = topBar;
-        root.addView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        // opened from the camera: one tap to the whole library
+        all = Theme.iconButton(this, R.drawable.ic_grid, "Όλες οι φωτογραφίες", 0xFFFFFFFF);
+        all.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(ViewerActivity.this, MainActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        alp.rightMargin = dp(8);
+        top.addView(all, alp);
+        root.addView(top, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        // floating toolbar (Material 3 Expressive)
-        LinearLayout bottomBar = new LinearLayout(this);
-        bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        bottomBar.setBackground(Theme.rounded(0xE6202226, dp(32)));
-        bottomBar.setElevation(dp(6));
-        addAction(bottomBar, R.drawable.ic_share, "Κοινοποίηση", new Runnable() {
+        // floating glass toolbar; updateChrome() shows the buttons that apply to the current item
+        bottom = new Glass(this, dp(32));
+        bottom.setSource(stage, 0xFF000000);
+        bottom.setColors(0x66000000, 0xE6202226, 0x2EFFFFFF);
+        bottom.setGravity(Gravity.CENTER);
+        bottom.setPadding(dp(8), dp(8), dp(8), dp(8));
+        share = addAction(bottom, R.drawable.ic_share, "Κοινοποίηση", new Runnable() {
             @Override
             public void run() {
                 Actions.share(ViewerActivity.this, Collections.singletonList(current()));
             }
         });
-        if (!external && mode == Media.TRASH) {
-            addAction(bottomBar, R.drawable.ic_restore, "Επαναφορά", new Runnable() {
-                @Override
-                public void run() {
-                    Actions.trash(ViewerActivity.this, REQ_RESTORE, one(), false);
-                }
-            });
-            addAction(bottomBar, R.drawable.ic_info, "Πληροφορίες", new Runnable() {
-                @Override
-                public void run() {
-                    Actions.info(ViewerActivity.this, current());
-                }
-            });
-            addAction(bottomBar, R.drawable.ic_delete_forever, "Οριστική διαγραφή", new Runnable() {
-                @Override
-                public void run() {
-                    Actions.deleteForever(ViewerActivity.this, REQ_DELETE, one());
-                }
-            });
-        } else if (!external) {
-            fav = addAction(bottomBar, R.drawable.ic_heart, "Προσθήκη στα αγαπημένα", new Runnable() {
-                @Override
-                public void run() {
-                    Media m = current();
-                    Actions.favorite(ViewerActivity.this, REQ_FAV, one(), !m.favorite);
-                }
-            });
-            addAction(bottomBar, R.drawable.ic_info, "Πληροφορίες", new Runnable() {
-                @Override
-                public void run() {
-                    Actions.info(ViewerActivity.this, current());
-                }
-            });
-            addAction(bottomBar, R.drawable.ic_delete, "Μεταφορά στον κάδο", new Runnable() {
-                @Override
-                public void run() {
-                    Actions.trash(ViewerActivity.this, REQ_TRASH, one(), true);
-                }
-            });
-        }
-        bottom = bottomBar;
-        root.addView(bottomBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        edit = addAction(bottom, R.drawable.ic_edit, "Επεξεργασία", new Runnable() {
+            @Override
+            public void run() {
+                edit();
+            }
+        });
+        fav = addAction(bottom, R.drawable.ic_heart, "Προσθήκη στα αγαπημένα", new Runnable() {
+            @Override
+            public void run() {
+                Media m = current();
+                Actions.favorite(ViewerActivity.this, REQ_FAV, one(), !m.favorite);
+            }
+        });
+        restore = addAction(bottom, R.drawable.ic_restore, "Επαναφορά", new Runnable() {
+            @Override
+            public void run() {
+                Actions.trash(ViewerActivity.this, REQ_RESTORE, one(), false);
+            }
+        });
+        info = addAction(bottom, R.drawable.ic_info, "Πληροφορίες", new Runnable() {
+            @Override
+            public void run() {
+                Actions.info(ViewerActivity.this, current());
+            }
+        });
+        trash = addAction(bottom, R.drawable.ic_delete, "Μεταφορά στον κάδο", new Runnable() {
+            @Override
+            public void run() {
+                Actions.trash(ViewerActivity.this, REQ_TRASH, one(), true);
+            }
+        });
+        delete = addAction(bottom, R.drawable.ic_delete_forever, "Οριστική διαγραφή", new Runnable() {
+            @Override
+            public void run() {
+                Actions.deleteForever(ViewerActivity.this, REQ_DELETE, one());
+            }
+        });
+        root.addView(bottom, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
 
         videoBox = new VideoPlayer(this, new Runnable() {
@@ -488,7 +580,7 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         videoBox.controls().addView(close, clp);
         videoClose = close;
         videoBox.setVisibility(View.GONE);
-        videoBox.setElevation(dp(16)); // above the floating toolbar, which has its own elevation
+        videoBox.setElevation(dp(16)); // above the bars
         root.addView(videoBox);
 
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
@@ -515,7 +607,7 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
             }
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        lp.leftMargin = lp.rightMargin = dp(6);
+        lp.leftMargin = lp.rightMargin = dp(4);
         bar.addView(b, lp);
         return b;
     }

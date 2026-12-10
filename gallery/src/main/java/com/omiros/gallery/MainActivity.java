@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.animation.LayoutTransition;
 import android.content.res.ColorStateList;
 import android.database.ContentObserver;
 import android.graphics.Insets;
@@ -85,13 +86,15 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
     private Insets insets = Insets.NONE;
     private Object backCallback; // OnBackInvokedCallback while something can be closed (Android 13+)
 
-    private View topBar;
+    private FrameLayout content;
+    private Glass top;
+    private FastScroller scroller;
     private TextView titleView;
     private TextView emptyTrash;
     private View normalBar;
     private View selectBar;
     private TextView selectCount;
-    private LinearLayout toolbar;
+    private Glass toolbar;
     private ImageView selectFav;
     private TextView banner;
     private TextView trashNote;
@@ -104,7 +107,7 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
     private TextView emptyText;
     private TextView emptyButton;
     private ProgressBar progress;
-    private LinearLayout nav;
+    private Glass nav;
     private final View[] tabIndicators = new View[2];
     private final ImageView[] tabIcons = new ImageView[2];
     private final TextView[] tabLabels = new TextView[2];
@@ -308,14 +311,14 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         trashNote.setVisibility(trashItems ? View.VISIBLE : View.GONE);
         for (int i = 0; i < 2 && root; i++) {
             boolean on = i == tab;
-            tabIndicators[i].setBackground(on ? Theme.rounded(Theme.ACCENT_BG, dp(16)) : null);
+            // the selected tab grows into a pill with its name, as in the Android 16+ floating bar
+            tabIndicators[i].setBackground(on ? Theme.rounded(Theme.ACCENT_BG, dp(24)) : null);
             tabIcons[i].setImageTintList(ColorStateList.valueOf(on ? Theme.ON_ACCENT_BG : Theme.DIM));
-            tabLabels[i].setTextColor(on ? Theme.TEXT : Theme.DIM);
-            tabLabels[i].setTypeface(Typeface.create("sans-serif-medium", on ? Typeface.BOLD : Typeface.NORMAL));
+            tabLabels[i].setVisibility(on ? View.VISIBLE : View.GONE);
             tabIndicators[i].setSelected(on);
         }
         onSelectionChanged();
-        updateBarColor();
+        scroller.onGridScrolled();
     }
 
     private void setEmpty(int icon, String head, String text, String button) {
@@ -337,24 +340,27 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         updateViews();
     }
 
-    /** The top bar takes the container colour once content scrolls under it (Material 3). */
-    private void updateBarColor() {
-        AbsListView list = root && tab == 1 ? albumGrid : grid;
-        boolean scrolled = list.getVisibility() == View.VISIBLE && list.getChildCount() > 0
-                && (list.getFirstVisiblePosition() > 0 || list.getChildAt(0).getTop() < list.getPaddingTop());
-        topBar.setBackgroundColor(scrolled || grid.isSelecting() ? Theme.SURFACE : Theme.BG);
+    /** Everything scrolls under the glass bars: the lists start below the top one and end above the floating one. */
+    private void applyInsets() {
+        top.setPadding(insets.left, insets.top, insets.right, 0);
+        int topH = top.getHeight();
+        boolean floating = nav != null || grid.isSelecting();
+        int bottom = insets.bottom + (floating ? dp(16 + 64 + 12) : dp(16));
+        grid.setPadding(insets.left, topH, insets.right, bottom);
+        albumGrid.setPadding(insets.left + dp(16), topH + dp(4), insets.right + dp(16), bottom);
+        empty.setPadding(insets.left + dp(32), topH, insets.right + dp(32), bottom);
+        for (View v : new View[]{nav, toolbar}) {
+            if (v == null) continue;
+            ((FrameLayout.LayoutParams) v.getLayoutParams()).bottomMargin = insets.bottom + dp(16);
+            v.requestLayout();
+        }
     }
 
-    private void applyInsets() {
-        boolean selecting = grid.isSelecting();
-        topBar.setPadding(insets.left, insets.top, insets.right, 0);
-        if (nav != null) nav.setPadding(insets.left, 0, insets.right, insets.bottom);
-        // without a navigation bar the lists run behind the system bar; leave room for the floating toolbar
-        int bottom = (nav == null || selecting ? insets.bottom : 0) + (selecting ? dp(96) : dp(16));
-        grid.setPadding(insets.left, 0, insets.right, bottom);
-        albumGrid.setPadding(insets.left + dp(16), dp(4), insets.right + dp(16), bottom);
-        ((FrameLayout.LayoutParams) toolbar.getLayoutParams()).bottomMargin = insets.bottom + dp(16);
-        toolbar.requestLayout();
+    /** The glass shows what is behind it, so it redraws when the lists move. */
+    private void redrawGlass() {
+        top.invalidate();
+        if (nav != null) nav.invalidate();
+        toolbar.invalidate();
     }
 
     // ---- grid callbacks ----
@@ -373,18 +379,19 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         boolean on = grid.isSelecting();
         normalBar.setVisibility(on ? View.GONE : View.VISIBLE);
         selectBar.setVisibility(on ? View.VISIBLE : View.GONE);
-        if (nav != null) nav.setVisibility(on ? View.GONE : View.VISIBLE);
         if ((toolbar.getVisibility() == View.VISIBLE) != on) {
+            // the selection toolbar takes the place of the navigation pill
+            if (nav != null) nav.setVisibility(on ? View.GONE : View.VISIBLE);
             toolbar.setVisibility(on ? View.VISIBLE : View.GONE);
-            if (on) {
-                toolbar.setTranslationY(dp(24));
-                toolbar.setAlpha(0);
-                toolbar.animate().translationY(0).alpha(1).setDuration(220).start();
+            View in = on ? toolbar : nav;
+            if (in != null) {
+                in.setTranslationY(dp(24));
+                in.setAlpha(0);
+                in.animate().translationY(0).alpha(1).setDuration(220).start();
             }
             applyInsets();
         }
         interceptBack(on);
-        updateBarColor();
         if (!on) return;
         List<Media> sel = grid.getSelected();
         selectCount.setText(sel.size() == 1 ? "1 επιλεγμένο" : sel.size() + " επιλεγμένα");
@@ -432,16 +439,33 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Theme.BG);
 
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        frame.addView(column);
+        // the content fills the screen; the bars float over it as glass
+        content = new FrameLayout(this);
+        grid = new MediaGrid(this, prefs.getInt("cols", 4), this);
+        content.addView(grid);
+        albumGrid = buildAlbumGrid();
+        content.addView(albumGrid);
+        content.addView(empty = buildEmpty());
+        progress = new ProgressBar(this);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(Theme.ACCENT));
+        content.addView(progress, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
+        progress.setVisibility(View.GONE);
+        grid.setVisibility(View.GONE);
+        albumGrid.setVisibility(View.GONE);
+        empty.setVisibility(View.GONE);
+        frame.addView(content);
+        scroller = new FastScroller(this, grid);
+        frame.addView(scroller);
 
+        top = new Glass(this, 0);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setSource(content, Theme.BG);
+        top.setColors(Theme.alpha(Theme.BG, 0.72f), Theme.alpha(Theme.SURFACE, 0.97f), 0); // full width: no outline
         FrameLayout bars = new FrameLayout(this);
-        bars.addView(buildNormalBar(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, root ? dp(88) : dp(64)));
+        bars.addView(buildNormalBar(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, root ? dp(76) : dp(64)));
         bars.addView(selectBar = buildSelectBar(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
         selectBar.setVisibility(View.GONE);
-        topBar = bars;
-        column.addView(bars);
+        top.addView(bars);
 
         banner = new TextView(this);
         banner.setText("Βλέπεις μόνο όσες φωτογραφίες επέλεξες. Πάτα για να δώσεις πρόσβαση σε όλες.");
@@ -457,7 +481,7 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         });
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.setMargins(dp(16), 0, dp(16), dp(12));
-        column.addView(banner, blp);
+        top.addView(banner, blp);
         banner.setVisibility(View.GONE);
 
         trashNote = new TextView(this);
@@ -465,23 +489,30 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         trashNote.setTextColor(Theme.DIM);
         trashNote.setTextSize(14);
         trashNote.setPadding(dp(20), 0, dp(20), dp(12));
-        column.addView(trashNote);
+        top.addView(trashNote);
         trashNote.setVisibility(View.GONE);
+        frame.addView(top, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        top.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (b - t != ob - ot) v.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        applyInsets();
+                    }
+                });
+            }
+        });
 
-        FrameLayout content = new FrameLayout(this);
-        grid = new MediaGrid(this, prefs.getInt("cols", 4), this);
-        content.addView(grid);
-        albumGrid = buildAlbumGrid();
-        content.addView(albumGrid);
-        content.addView(empty = buildEmpty());
-        progress = new ProgressBar(this);
-        progress.setIndeterminateTintList(ColorStateList.valueOf(Theme.ACCENT));
-        content.addView(progress, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
-        progress.setVisibility(View.GONE);
-        grid.setVisibility(View.GONE);
-        albumGrid.setVisibility(View.GONE);
-        empty.setVisibility(View.GONE);
-        column.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        if (root) {
+            nav = buildNav();
+            frame.addView(nav, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        }
+        toolbar = buildToolbar();
+        frame.addView(toolbar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        toolbar.setVisibility(View.GONE);
 
         AbsListView.OnScrollListener scroll = new AbsListView.OnScrollListener() {
             @Override
@@ -490,18 +521,12 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
 
             @Override
             public void onScroll(AbsListView view, int first, int visible, int total) {
-                updateBarColor();
+                redrawGlass();
+                if (view == grid) scroller.onGridScrolled();
             }
         };
         grid.setOnScrollListener(scroll);
         albumGrid.setOnScrollListener(scroll);
-
-        if (root) column.addView(nav = buildNav());
-
-        toolbar = buildToolbar();
-        frame.addView(toolbar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        toolbar.setVisibility(View.GONE);
 
         frame.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
@@ -517,8 +542,8 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
     private View buildNormalBar() {
         LinearLayout bar = new LinearLayout(this);
         normalBar = bar;
-        bar.setGravity(root ? Gravity.BOTTOM : Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(root ? 20 : 4), 0, dp(12), root ? dp(12) : 0);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(root ? 20 : 4), 0, dp(12), 0);
         if (!root) {
             ImageView back = Theme.iconButton(this, R.drawable.ic_back, "Πίσω");
             back.setOnClickListener(new View.OnClickListener() {
@@ -531,7 +556,7 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         }
         titleView = new TextView(this);
         titleView.setTextColor(Theme.TEXT);
-        titleView.setTextSize(root ? 32 : 22);
+        titleView.setTextSize(root ? 30 : 22);
         titleView.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         titleView.setLetterSpacing(root ? -0.01f : 0);
         titleView.setSingleLine(true);
@@ -587,11 +612,10 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
     }
 
     /** Floating toolbar with the actions for the selection (Material 3 Expressive). */
-    private LinearLayout buildToolbar() {
-        LinearLayout bar = new LinearLayout(this);
+    private Glass buildToolbar() {
+        Glass bar = new Glass(this, dp(32));
+        bar.setSource(content, Theme.BG);
         bar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        bar.setBackground(Theme.rounded(Theme.HIGH, dp(32)));
-        bar.setElevation(dp(6));
         if (mode == Media.TRASH) {
             bar.addView(action(R.drawable.ic_restore, "Επαναφορά", new Runnable() {
                 @Override
@@ -646,7 +670,7 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(32), 0, dp(32), dp(48));
+        box.setPadding(dp(32), 0, dp(32), dp(48)); // applyInsets() adds the bars
         emptyIcon = new ImageView(this);
         emptyIcon.setImageTintList(ColorStateList.valueOf(Theme.ON_ACCENT_BG));
         emptyIcon.setBackground(Theme.cookie(Theme.ACCENT_BG, dp(112)));
@@ -686,45 +710,50 @@ public class MainActivity extends Activity implements MediaGrid.Listener {
         return box;
     }
 
-    /** Material 3 navigation bar: a pill behind the selected icon, label underneath. */
-    private LinearLayout buildNav() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setBackgroundColor(Theme.SURFACE);
+    /** A floating glass pill: the selected tab is a tonal pill with its name, the other an icon. */
+    private Glass buildNav() {
+        Glass bar = new Glass(this, dp(32));
+        bar.setSource(content, Theme.BG);
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LayoutTransition grow = new LayoutTransition();
+        grow.enableTransitionType(LayoutTransition.CHANGING);
+        grow.setDuration(200);
+        bar.setLayoutTransition(grow);
         String[] names = {"Φωτογραφίες", "Άλμπουμ"};
         int[] icons = {R.drawable.ic_photos, R.drawable.ic_albums};
         for (int i = 0; i < 2; i++) {
             final int t = i;
             LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER_HORIZONTAL);
-            item.setPadding(0, dp(12), 0, dp(16));
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(16), 0, dp(16), 0);
+            item.setMinimumWidth(dp(64));
             item.setContentDescription(names[i]);
-            FrameLayout pill = new FrameLayout(this);
+            item.setForeground(Theme.ripple(0, dp(24)));
+            item.setLayoutTransition(grow);
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
-            pill.addView(icon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
-            pill.setBackground(null);
-            pill.setDuplicateParentStateEnabled(true);
-            item.addView(pill, new LinearLayout.LayoutParams(dp(64), dp(32)));
+            item.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
             TextView label = new TextView(this);
             label.setText(names[i]);
-            label.setTextSize(12);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(0, dp(4), 0, 0);
+            label.setTextSize(15);
+            label.setTextColor(Theme.ON_ACCENT_BG);
+            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            label.setSingleLine(true);
+            label.setPadding(dp(8), 0, 0, 0);
             label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(label);
-            // the ripple hugs the pill, as in Material 3
-            pill.setForeground(Theme.ripple(0, dp(16)));
             item.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     selectTab(t);
                 }
             });
-            tabIndicators[i] = pill;
+            tabIndicators[i] = item;
             tabIcons[i] = icon;
             tabLabels[i] = label;
-            bar.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+            if (i > 0) lp.leftMargin = dp(4);
+            bar.addView(item, lp);
         }
         return bar;
     }

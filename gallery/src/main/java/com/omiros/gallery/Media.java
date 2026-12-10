@@ -2,9 +2,11 @@ package com.omiros.gallery;
 
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Files.FileColumns;
 
@@ -62,6 +64,31 @@ final class Media {
     static Media external(Uri uri, String mime) {
         boolean video = mime != null && mime.startsWith("video/");
         return new Media(-1, uri, video, mime, 0, 0, 0, 0, 0, null, 0, null, null, 0, false);
+    }
+
+    /**
+     * The MediaStore id behind a URI another app sent (the camera sends content://media/external/images/media/123),
+     * or -1 when it is some other app's file and only that one file can be shown.
+     */
+    static long idOf(Context c, Uri uri) {
+        try {
+            if (uri == null) return -1;
+            if ("media".equals(uri.getAuthority())) {
+                List<String> seg = uri.getPathSegments();
+                // the photo picker's URIs live under "media" too, with ids of their own
+                if (seg.size() >= 2 && !"picker".equals(seg.get(0)) && !"picker_get_content".equals(seg.get(0))) {
+                    return ContentUris.parseId(uri);
+                }
+                return -1;
+            }
+            if (DocumentsContract.isDocumentUri(c, uri)) { // e.g. the Files app's "Images" and "Videos" roots
+                Uri m = MediaStore.getMediaUri(c, uri);
+                if (m != null) return ContentUris.parseId(m);
+            }
+        } catch (RuntimeException ignored) {
+            // not a number, not ours to read: show just that file
+        }
+        return -1;
     }
 
     boolean inMediaStore() {

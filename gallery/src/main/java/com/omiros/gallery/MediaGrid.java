@@ -84,7 +84,6 @@ final class MediaGrid extends ListView {
         maxSpeed = Theme.dp(c, 18);
         setDivider(null);
         setSelector(android.R.color.transparent);
-        setFastScrollEnabled(true);
         setClipToPadding(false);
         setPadding(0, 0, 0, Theme.dp(c, 16));
         setAdapter(adapter);
@@ -140,6 +139,34 @@ final class MediaGrid extends ListView {
         rebuild();
         setSelection(Sections.rowOf(rows, first));
         listener.onColumnsChanged(c);
+    }
+
+    // ---- fast scroll ----
+
+    /** Long enough that the fast-scroll thumb is worth showing: about four screens or more. */
+    boolean isLong() {
+        int visible = getLastVisiblePosition() - getFirstVisiblePosition() + 1;
+        return getChildCount() > 0 && rows.size() > visible * 4;
+    }
+
+    /** How far down the list is, 0 at the top and 1 at the bottom. */
+    float scrollFraction() {
+        int range = computeVerticalScrollRange() - computeVerticalScrollExtent();
+        return range <= 0 ? 0 : Math.max(0, Math.min(1, computeVerticalScrollOffset() / (float) range));
+    }
+
+    private int rowAt(float fraction) {
+        return Math.max(0, Math.min(rows.size() - 1, Math.round(fraction * (rows.size() - 1))));
+    }
+
+    void jumpTo(float fraction) {
+        if (!rows.isEmpty()) setSelection(rowAt(fraction));
+    }
+
+    /** "Αύγουστος 2025" for the row at that fraction of the list. */
+    String monthAt(float fraction) {
+        if (rows.isEmpty()) return "";
+        return Sections.month(items.get(rows.get(rowAt(fraction))[1]).date, ZoneId.systemDefault());
     }
 
     boolean isSelecting() {

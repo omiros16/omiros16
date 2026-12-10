@@ -50,6 +50,9 @@ public class SectionsTest {
         if (!Sections.label(at(2024, 3, 1, 12), today, Z).endsWith("2024")) throw new AssertionError("older years show the year");
         if (Sections.label(at(2026, 3, 1, 12), today, Z).contains("2026")) throw new AssertionError("this year hides the year");
 
+        eq("Αύγουστος 2025", Sections.month(at(2025, 8, 14, 12), Z));
+        eq("Μάρτιος 2024", Sections.month(at(2024, 3, 1, 12), Z));
+
         System.out.println("SectionsTest ok");
     }
 }

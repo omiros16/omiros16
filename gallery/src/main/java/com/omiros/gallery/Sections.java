@@ -16,6 +16,7 @@ final class Sections {
     static final Locale GREEK = new Locale("el", "GR");
     private static final DateTimeFormatter THIS_YEAR = DateTimeFormatter.ofPattern("EEE d MMMM", GREEK);
     private static final DateTimeFormatter OTHER_YEAR = DateTimeFormatter.ofPattern("d MMMM yyyy", GREEK);
+    private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("LLLL yyyy", GREEK);
 
     private Sections() {
     }
@@ -57,5 +58,11 @@ final class Sections {
         if (d.equals(today)) return "Σήμερα";
         if (d.equals(today.minusDays(1))) return "Χθες";
         return (d.getYear() == today.getYear() ? THIS_YEAR : OTHER_YEAR).format(d);
+    }
+
+    /** "Αύγουστος 2025": the label beside the fast-scroll thumb. */
+    static String month(long millis, ZoneId zone) {
+        String s = MONTH.format(day(millis, zone));
+        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 }

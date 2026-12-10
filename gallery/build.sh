@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION_CODE=3
-VERSION_NAME=1.2
+VERSION_CODE=4
+VERSION_NAME=2.0
 MIN_SDK=30
 TARGET_SDK=34
 
@@ -29,8 +29,9 @@ FRAMEWORK="$T/prebuilt/android-framework.jar"
 rm -rf "$B" && mkdir -p "$B/gen" "$B/classes" "$B/signer" "$B/test"
 
 echo "==> tests"
-javac -nowarn -encoding UTF-8 -d "$B/test" $SRC/java/com/omiros/gallery/Sections.java gallery/test/SectionsTest.java
+javac -nowarn -encoding UTF-8 -d "$B/test" $SRC/java/com/omiros/gallery/{Sections,CropMath}.java gallery/test/{SectionsTest,CropMathTest}.java
 java -ea -cp "$B/test" com.omiros.gallery.SectionsTest
+java -ea -cp "$B/test" com.omiros.gallery.CropMathTest
 
 echo "==> resources"
 "$AAPT2" compile --dir $SRC/res -o "$B/res.zip"
