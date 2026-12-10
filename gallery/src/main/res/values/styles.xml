@@ -9,7 +9,13 @@
         <item name="android:enforceNavigationBarContrast">false</item>
     </style>
 
+    <!-- see-through, so swiping a photo down reveals the grid or the camera underneath -->
     <style name="ViewerTheme" parent="AppTheme">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+
+    <style name="EditTheme" parent="AppTheme">
         <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

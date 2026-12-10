@@ -52,7 +52,7 @@
         <activity
             android:name=".EditActivity"
             android:exported="false"
-            android:theme="@style/ViewerTheme"
+            android:theme="@style/EditTheme"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
     </application>
 </manifest>

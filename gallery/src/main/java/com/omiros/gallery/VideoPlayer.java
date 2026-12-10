@@ -178,6 +178,10 @@ final class VideoPlayer extends FrameLayout implements TextureView.SurfaceTextur
         return controls;
     }
 
+    boolean isZoomed() {
+        return zoom.isZoomed();
+    }
+
     void setInsets(Insets i) {
         controls.setPadding(i.left, i.top, i.right, i.bottom);
     }

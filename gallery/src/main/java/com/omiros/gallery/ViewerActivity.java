@@ -43,7 +43,7 @@ import java.util.concurrent.Executors;
  * Full-screen photo / video viewer. Also opens what other apps send: "Open with", and the camera's
  * thumbnail, which opens on the new shot with every other photo and video one swipe away.
  */
-public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Listener {
+public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Listener, DismissLayout.Host {
     static final String EXTRA_ID = "id";
     /** The exact list the grid was showing, so swiping follows it; null after a process restart. */
     static List<Media> handoff;
@@ -71,6 +71,7 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     private long pendingId;
     private int maxSide;
     private boolean chrome = true;
+    private boolean closing;
 
     private Pager pager;
     private FrameLayout stage;
@@ -331,6 +332,52 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
         else setChrome(!chrome);
     }
 
+    // ---- swipe down to close ----
+
+    @Override
+    public boolean canDismiss() {
+        ZoomView page = pager.current();
+        boolean videoOpen = videoBox.getVisibility() == View.VISIBLE;
+        return !closing && !items.isEmpty() && page != null && !(videoOpen ? videoBox.isZoomed() : page.isZoomed());
+    }
+
+    @Override
+    public View[] moving() {
+        return new View[]{stage, videoBox};
+    }
+
+    @Override
+    public void onDismissDrag(boolean started) {
+        // the bars step aside while the picture is pulled down, and come back if it is let go
+        Theme.fadeIn(top, !started && chrome);
+        Theme.fadeIn(bottom, !started && chrome);
+    }
+
+    /** Back to whatever opened the viewer: the grid, or the camera. */
+    @Override
+    public void dismiss() {
+        if (closing) return;
+        closing = true;
+        final DismissLayout root = (DismissLayout) stage.getParent();
+        android.animation.ValueAnimator out = android.animation.ValueAnimator.ofFloat(root.offset(), root.getHeight());
+        out.setDuration(160);
+        out.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(android.animation.ValueAnimator a) {
+                root.apply((Float) a.getAnimatedValue());
+            }
+        });
+        out.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator a) {
+                finish();
+                overridePendingTransition(0, 0); // it has already slid away
+            }
+        });
+        videoBox.pause();
+        out.start();
+    }
+
     // ---- top and bottom bars ----
 
     private void setChrome(boolean show) {
@@ -459,8 +506,7 @@ public class ViewerActivity extends Activity implements Pager.Host, ZoomView.Lis
     }
 
     private View buildUi() {
-        final FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF000000);
+        final DismissLayout root = new DismissLayout(this, this); // black; see-through while swiping down
         stage = new FrameLayout(this); // what the glass bars blur
         pager = new Pager(this, this, this);
         stage.addView(pager);
